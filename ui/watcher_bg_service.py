@@ -298,14 +298,14 @@ class MatchMetadataService:
         }
 
     @staticmethod
-    def _extract_party_members(match_data: dict, riot_id: str, tag_line: str) -> list[str]:
+    def extract_party_members(match_data: dict, riot_id: str, tag_line: str) -> list[str]:
         clean_id = (riot_id or "").strip().lower()
         clean_tag = (tag_line or "").strip().lower()
         if not clean_id or not clean_tag:
             return []
         party_members = []
         target_party_id = None
-        players = match_data.get("players", {}).get("all_players") or []
+        players = (match_data.get("players") or {}).get("all_players") or []
         for p in players:
             p_name = str(p.get("name") or "").strip().lower()
             p_tag = str(p.get("tag") or "").strip().lower()
@@ -317,6 +317,10 @@ class MatchMetadataService:
                 if p.get("party_id") == target_party_id:
                     party_members.append(f"{p.get('name')}#{p.get('tag')}")
         return party_members
+
+    @staticmethod
+    def _extract_party_members(match_data: dict, riot_id: str, tag_line: str) -> list[str]:
+        return MatchMetadataService.extract_party_members(match_data, riot_id, tag_line)
 
     def get_pending_videos(
         self,
