@@ -1,66 +1,34 @@
 """Module: @role: 録画一覧の各試合カード（サムネイル・勝敗スコア・KDA・お気に入り・コンテキストメニュー）を描画・制御するウィジェット"""
 import os
-from typing import Optional
-from PyQt6.QtWidgets import (
-    QWidget,
-    QVBoxLayout,
-    QHBoxLayout,
-    QLabel,
-    QMenu,
-    QPushButton,
+from typing import Any, Optional
+
+from PyQt6.QtCore import QPoint, QSize, QTimer, Qt, pyqtSignal
+from PyQt6.QtGui import QContextMenuEvent, QFontMetrics, QMouseEvent
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+
+from ui.record_item_ui import (
+    MORE_VERT_SVG,
+    STAR_EMPTY_SVG,
+    STAR_SVG,
+    THUMB_PLACEHOLDER_STYLE,
+    CardMenuAction,
+    LoadingSpinner,
+    apply_thumbnail_pixmap,
+    exec_record_context_menu,
+    extract_structured_record_info,
+    get_card_theme_stylesheet,
+    get_result_badge_spec,
+    needs_log_refetch,
+    render_svg_icon,
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QByteArray, QTimer, QPoint, QSize
-from PyQt6.QtGui import QPixmap, QPainter, QColor, QPen, QPixmapCache, QFontMetrics, QIcon
-from PyQt6.QtSvg import QSvgRenderer
 
-STAR_SVG = b"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#FFD700" stroke="#111111" stroke-width="1.5">
-  <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
-</svg>"""
-
-STAR_EMPTY_SVG = b"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="rgba(0,0,0,0.35)" stroke="#E0E6ED" stroke-width="1.8">
-  <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
-</svg>"""
-
-MORE_VERT_SVG = b"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#B8C4D0">
-  <path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/>
-</svg>"""
-
-
-def _render_svg_icon(svg_bytes: bytes, size: int = 20) -> QIcon:
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    renderer = QSvgRenderer(QByteArray(svg_bytes))
-    renderer.render(painter)
-    painter.end()
-    return QIcon(pixmap)
-
-
-class LoadingSpinner(QWidget):
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
-        self.angle = 0
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.rotate)
-        self.timer.start(50)
-        self.setFixedSize(40, 40)
-
-    def rotate(self) -> None:
-        self.angle = (self.angle + 30) % 360
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.translate(self.width() / 2, self.height() / 2)
-        painter.rotate(self.angle)
-
-        pen = QPen(QColor("#FF4655"))
-        pen.setWidth(4)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        painter.setPen(pen)
-        painter.drawArc(-12, -12, 24, 24, 0, 270 * 16)
-
+__all__ = [
+    "STAR_SVG",
+    "STAR_EMPTY_SVG",
+    "MORE_VERT_SVG",
+    "LoadingSpinner",
+    "RecordItemWidget",
+]
 
 class RecordItemWidget(QWidget):
     doubleClicked = pyqtSignal(str)
@@ -84,10 +52,10 @@ class RecordItemWidget(QWidget):
         result: str,
         is_favorite: bool = False,
         mmr_change: int = 0,
-        party_members: Optional[list] = None,
+        party_members: Optional[list[str]] = None,
         is_fetching_api: bool = False,
         parent: Optional[QWidget] = None,
-        record_data: Optional[dict] = None,
+        record_data: Optional[dict[str, Any]] = None,
     ) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -108,7 +76,7 @@ class RecordItemWidget(QWidget):
         self.setFixedSize(self.CARD_WIDTH, self.CARD_HEIGHT)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        parsed = self._extract_structured_info()
+        parsed = extract_structured_record_info(self.display_name, self.record_data)
 
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(8, 8, 8, 8)
@@ -125,9 +93,7 @@ class RecordItemWidget(QWidget):
             self._load_thumbnail()
         else:
             self.thumb_label.setText("NO PREVIEW")
-            self.thumb_label.setStyleSheet(
-                "QLabel#thumbContainer { background-color: #0B1219; color: #5A6B7C; font-size: 11px; font-weight: bold; border-radius: 6px; }"
-            )
+            self.thumb_label.setStyleSheet(THUMB_PLACEHOLDER_STYLE)
             if self.thumb_path:
                 self.thumb_timer = QTimer(self)
                 self.thumb_timer.timeout.connect(self._check_thumbnail)
@@ -149,9 +115,8 @@ class RecordItemWidget(QWidget):
         self.fav_btn.clicked.connect(self._on_fav_btn_clicked)
         self._update_fav_button_icon()
 
-        # サムネイル右上: 勝敗・スコアバッジ
         self.result_badge = QLabel(self.thumb_label)
-        badge_text, badge_bg, badge_fg = self._get_result_badge_spec(parsed["score"])
+        badge_text, badge_bg, badge_fg = get_result_badge_spec(self.result, parsed["score"])
         self.result_badge.setText(badge_text)
         self.result_badge.setStyleSheet(f"""
             QLabel {{
@@ -233,7 +198,7 @@ class RecordItemWidget(QWidget):
 
         self.menu_btn = QPushButton()
         self.menu_btn.setFixedSize(22, 22)
-        self.menu_btn.setIcon(_render_svg_icon(MORE_VERT_SVG, 16))
+        self.menu_btn.setIcon(render_svg_icon(MORE_VERT_SVG, 16))
         self.menu_btn.setIconSize(QSize(16, 16))
         self.menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.menu_btn.setToolTip("メニュー")
@@ -303,9 +268,8 @@ class RecordItemWidget(QWidget):
         info_layout.addLayout(bottom_row)
         root_layout.addLayout(info_layout)
 
-        self._apply_card_theme()
+        self.setStyleSheet(get_card_theme_stylesheet(self.result))
 
-        # 一括選択用チェックボックス
         self.checkbox_mode = "delete"
         self.checkbox = QPushButton(self)
         self.checkbox.setCheckable(True)
@@ -316,94 +280,9 @@ class RecordItemWidget(QWidget):
         self.checkbox.hide()
         self._on_checkbox_toggled(False)
 
-    def _extract_structured_info(self) -> dict:
-        map_name = self.record_data.get("map_name", "")
-        agent_name = self.record_data.get("agent_name", "")
-        mode = self.record_data.get("mode", "")
-        time_str = self.record_data.get("time_str", "")
-        custom_name = self.record_data.get("custom_name", "")
-        kda = self.record_data.get("kda", "")
-        score = self.record_data.get("score", "")
-        duration_str = self.record_data.get("duration_str", "")
-
-        # record_data未指定時のフォールバック解析 ("Mode - Map - Agent - YYYY-MM-DD HH:MM")
-        if not map_name and " - " in self.display_name:
-            parts = [p.strip() for p in self.display_name.split(" - ")]
-            if len(parts) >= 4:
-                mode = mode or parts[0]
-                map_name = parts[1]
-                agent_name = parts[2]
-                dt_part = parts[3]
-                if " " in dt_part:
-                    time_str = dt_part.split(" ")[-1]
-
-        clean_agent = agent_name if agent_name and agent_name != "Unknown Agent" else ""
-        clean_map = map_name if map_name and map_name != "Unknown" else ""
-
-        if custom_name:
-            primary_title = custom_name
-            secondary_sub = " • ".join(x for x in (clean_map, clean_agent) if x)
-        elif clean_map or clean_agent:
-            primary_title = "  •  ".join(x for x in (clean_map, clean_agent) if x)
-            secondary_sub = ""
-        else:
-            primary_title = self.display_name
-            secondary_sub = ""
-
-        return {
-            "primary_title": primary_title,
-            "secondary_sub": secondary_sub,
-            "mode": mode or "Match",
-            "time_str": time_str,
-            "kda": kda,
-            "score": score,
-            "duration_str": duration_str,
-        }
-
-    def _get_result_badge_spec(self, score: str) -> tuple[str, str, str]:
-        suffix = f"  {score}" if score else ""
-        if self.result == "win":
-            return f"WIN{suffix}", "rgba(22, 163, 74, 0.92)", "#FFFFFF"
-        if self.result == "loss":
-            return f"LOSS{suffix}", "rgba(225, 45, 57, 0.92)", "#FFFFFF"
-        if self.result == "draw":
-            return f"DRAW{suffix}", "rgba(120, 130, 145, 0.92)", "#FFFFFF"
-        if self.result == "deathmatch":
-            return f"DM{suffix}", "rgba(217, 119, 6, 0.92)", "#FFFFFF"
-        return (score if score else "MATCH"), "rgba(45, 60, 78, 0.88)", "#D0D8E0"
-
-    def _apply_card_theme(self) -> None:
-        if self.result == "win":
-            border_color = "rgba(46, 204, 113, 0.55)"
-            hover_border = "#2ECC71"
-            bg_color = "#132226"
-            hover_bg = "#192E33"
-        elif self.result == "loss":
-            border_color = "rgba(255, 70, 85, 0.55)"
-            hover_border = "#FF4655"
-            bg_color = "#23161C"
-            hover_bg = "#2D1C24"
-        else:
-            border_color = "rgba(100, 120, 140, 0.45)"
-            hover_border = "#90A4AE"
-            bg_color = "#151F2B"
-            hover_bg = "#1D2A3A"
-
-        self.setStyleSheet(f"""
-            RecordItemWidget {{
-                background-color: {bg_color};
-                border: 1.5px solid {border_color};
-                border-radius: 10px;
-            }}
-            RecordItemWidget:hover {{
-                background-color: {hover_bg};
-                border: 2px solid {hover_border};
-            }}
-        """)
-
     def _update_fav_button_icon(self) -> None:
         svg = STAR_SVG if self.is_favorite else STAR_EMPTY_SVG
-        self.fav_btn.setIcon(_render_svg_icon(svg, 20))
+        self.fav_btn.setIcon(render_svg_icon(svg, 20))
         self.fav_btn.setIconSize(QSize(20, 20))
         self.fav_btn.setStyleSheet("""
             QPushButton {
@@ -423,34 +302,7 @@ class RecordItemWidget(QWidget):
         self.favoriteToggled.emit(self.json_filename)
 
     def _load_thumbnail(self) -> None:
-        cache_key = f"card_thumb_{self.thumb_path}"
-        cached_pixmap = QPixmapCache.find(cache_key)
-        if cached_pixmap is not None and not cached_pixmap.isNull():
-            self.thumb_label.setPixmap(cached_pixmap)
-            self.thumb_label.setStyleSheet("QLabel#thumbContainer { background-color: #0B1219; border-radius: 6px; }")
-            return
-
-        pixmap = QPixmap(self.thumb_path)
-        if not pixmap.isNull():
-            scaled_pixmap = pixmap.scaled(
-                self.THUMB_WIDTH,
-                self.THUMB_HEIGHT,
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            if scaled_pixmap.width() > self.THUMB_WIDTH or scaled_pixmap.height() > self.THUMB_HEIGHT:
-                x = max(0, (scaled_pixmap.width() - self.THUMB_WIDTH) // 2)
-                y = max(0, (scaled_pixmap.height() - self.THUMB_HEIGHT) // 2)
-                scaled_pixmap = scaled_pixmap.copy(x, y, self.THUMB_WIDTH, self.THUMB_HEIGHT)
-
-            QPixmapCache.insert(cache_key, scaled_pixmap)
-            self.thumb_label.setPixmap(scaled_pixmap)
-            self.thumb_label.setStyleSheet("QLabel#thumbContainer { background-color: #0B1219; border-radius: 6px; }")
-        else:
-            self.thumb_label.setText("NO PREVIEW")
-            self.thumb_label.setStyleSheet(
-                "QLabel#thumbContainer { background-color: #0B1219; color: #5A6B7C; font-size: 11px; font-weight: bold; border-radius: 6px; }"
-            )
+        apply_thumbnail_pixmap(self.thumb_label, self.thumb_path, self.THUMB_WIDTH, self.THUMB_HEIGHT)
 
     def _check_thumbnail(self) -> None:
         self._thumb_retries += 1
@@ -524,7 +376,9 @@ class RecordItemWidget(QWidget):
     def _reset_emit_guard(self) -> None:
         self._emit_guard = False
 
-    def mousePressEvent(self, event) -> None:
+    def mousePressEvent(self, event: Optional[QMouseEvent]) -> None:
+        if event is None:
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             if self.checkbox.isVisible():
                 self.checkbox.setChecked(not self.checkbox.isChecked())
@@ -535,7 +389,9 @@ class RecordItemWidget(QWidget):
             return
         super().mousePressEvent(event)
 
-    def mouseReleaseEvent(self, event) -> None:
+    def mouseReleaseEvent(self, event: Optional[QMouseEvent]) -> None:
+        if event is None:
+            return
         if event.button() == Qt.MouseButton.LeftButton and not self.checkbox.isVisible():
             if self._press_pos is not None:
                 dist = (event.pos() - self._press_pos).manhattanLength()
@@ -546,7 +402,9 @@ class RecordItemWidget(QWidget):
                     return
         super().mouseReleaseEvent(event)
 
-    def mouseDoubleClickEvent(self, event) -> None:
+    def mouseDoubleClickEvent(self, event: Optional[QMouseEvent]) -> None:
+        if event is None:
+            return
         if event.button() == Qt.MouseButton.LeftButton and not self.checkbox.isVisible():
             self._emit_open_record()
             event.accept()
@@ -556,72 +414,29 @@ class RecordItemWidget(QWidget):
     def _show_action_menu_from_btn(self) -> None:
         self._open_context_menu(self.menu_btn.mapToGlobal(QPoint(0, self.menu_btn.height())))
 
-    def contextMenuEvent(self, event) -> None:
+    def contextMenuEvent(self, event: Optional[QContextMenuEvent]) -> None:
+        if event is None:
+            return
         self._open_context_menu(event.globalPos())
 
-    def _needs_log_refetch(self) -> bool:
-        if "needs_log_refetch" in self.record_data:
-            return bool(self.record_data["needs_log_refetch"])
-        map_name = self.record_data.get("map_name", "")
-        agent_name = self.record_data.get("agent_name", "")
-        return bool(
-            self.result == "unknown"
-            or self.game_mode in ("Unknown", "Custom", "")
-            or map_name in ("Unknown", "Custom / Unknown", "Fetching...", "")
-            or agent_name in ("Unknown Agent", "Unknown", "")
-            or not self.record_data.get("kda")
-        )
-
     def _open_context_menu(self, global_pos: QPoint) -> None:
-        menu = QMenu(self)
-        menu.setStyleSheet("""
-            QMenu {
-                background-color: #16222F;
-                color: #F0F4F8;
-                border: 1px solid #2C3E50;
-                border-radius: 6px;
-                padding: 4px;
-            }
-            QMenu::item {
-                padding: 6px 20px;
-                border-radius: 4px;
-            }
-            QMenu::item:selected {
-                background-color: #FF4655;
-                color: #FFFFFF;
-            }
-            QMenu::separator {
-                height: 1px;
-                background: #2C3E50;
-                margin: 4px 6px;
-            }
-        """)
-        play_action = menu.addAction("▶  再生 (Play)")
-        fav_label = "★  お気に入り解除" if self.is_favorite else "☆  お気に入りに追加"
-        fav_action = menu.addAction(fav_label)
-        rename_action = menu.addAction("✎  名前を変更 (Rename)")
-        reveal_action = menu.addAction("📁  保存先フォルダで表示")
-        refetch_action = None
-        if self._needs_log_refetch() or self.is_fetching_api:
-            if self.is_fetching_api:
-                refetch_action = menu.addAction("🔄  ログを取得中...")
-                refetch_action.setEnabled(False)
-            else:
-                refetch_action = menu.addAction("🔄  ログを再取得 (Refetch Log)")
-        menu.addSeparator()
-        delete_action = menu.addAction("🗑  削除 (Delete)")
-
-        action = menu.exec(global_pos)
-        if action == play_action:
+        selected = exec_record_context_menu(
+            self,
+            global_pos,
+            is_favorite=self.is_favorite,
+            is_fetching_api=self.is_fetching_api,
+            show_refetch=needs_log_refetch(self.result, self.game_mode, self.record_data),
+        )
+        if selected == CardMenuAction.PLAY:
             self._emit_open_record()
-        elif action == fav_action:
+        elif selected == CardMenuAction.TOGGLE_FAVORITE:
             self._on_fav_btn_clicked()
-        elif action == rename_action:
+        elif selected == CardMenuAction.RENAME:
             current = self.record_data.get("custom_name") or self.display_name
             self.renameRequested.emit(self.json_filename, current)
-        elif action == reveal_action:
+        elif selected == CardMenuAction.REVEAL:
             self.revealRequested.emit(self.json_filename)
-        elif refetch_action is not None and action == refetch_action:
+        elif selected == CardMenuAction.REFETCH_LOG:
             self.refetchLogRequested.emit(self.json_filename)
-        elif action == delete_action:
+        elif selected == CardMenuAction.DELETE:
             self.deleteRequested.emit(self.json_filename)

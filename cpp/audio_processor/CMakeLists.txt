@@ -24,6 +24,11 @@ add_library(audio_processor SHARED
 add_library(native_recorder SHARED
     NativeRecorder.cpp
     NativeRecorder.h
+    NativeRecorderInternal.h
+    NativeRecorderAudio.cpp
+    NativeRecorderAudio.h
+    NativeRecorderSession.cpp
+    NativeRecorderSession.h
     FFmpegProcess.cpp
     FFmpegProcess.h
     WasapiCapture.cpp
