@@ -1,185 +1,44 @@
 """Module: @role: 再生画面上部にホバー連動でスライド出現し、他録画へクイック遷移する横並び動画一覧バーを提供するモジュール"""
 
-import os
 from enum import Enum, auto
-from typing import Optional, List, Dict, Any
-from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QScrollArea, QLabel, QPushButton
-)
+from typing import Any, Dict, List, Optional
+
 from PyQt6.QtCore import (
-    Qt, QPoint, QSize, QByteArray, QPropertyAnimation, QVariantAnimation,
-    QEasingCurve, QTimer, QThread, pyqtSignal, pyqtProperty
+    QEasingCurve,
+    QPoint,
+    QPropertyAnimation,
+    QTimer,
+    QVariantAnimation,
+    pyqtProperty,
+    pyqtSignal,
 )
-from PyQt6.QtGui import QPixmap, QPixmapCache, QFontMetrics, QWheelEvent, QCursor, QIcon, QPainter
-from PyQt6.QtSvg import QSvgRenderer
+from PyQt6.QtGui import QCursor, QWheelEvent
+from PyQt6.QtWidgets import QLabel, QWidget
+
 from core.config import Config
-from ui.record_data_loader import RecordDataLoader
+from ui.video_top_switcher_card import (
+    CARD_HEIGHT as DEFAULT_CARD_HEIGHT,
+    CARD_WIDTH as DEFAULT_CARD_WIDTH,
+    SwitcherItemCard,
+    SwitcherRecordsWorker as _SwitcherRecordsWorker,
+)
+from ui.video_top_switcher_ui import (
+    CHEVRON_LEFT_SVG,
+    CHEVRON_RIGHT_SVG,
+    build_video_top_switcher_ui,
+)
 
-
-CHEVRON_LEFT_SVG = b"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="white">
-  <path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/>
-</svg>"""
-
-CHEVRON_RIGHT_SVG = b"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="white">
-  <path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/>
-</svg>"""
-
-
-def _create_svg_icon(svg_bytes: bytes, size: int = 20) -> QIcon:
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    renderer = QSvgRenderer(QByteArray(svg_bytes))
-    renderer.render(painter)
-    painter.end()
-    return QIcon(pixmap)
-
+__all__ = [
+    "CHEVRON_LEFT_SVG",
+    "CHEVRON_RIGHT_SVG",
+    "SwitcherState",
+    "SwitcherItemCard",
+    "VideoTopSwitcher",
+]
 
 class SwitcherState(Enum):
     HIDDEN = auto()
     EXPANDED = auto()
-
-
-class _SwitcherRecordsWorker(QThread):
-    loaded = pyqtSignal(int, list)
-
-    def __init__(
-        self,
-        config: Config,
-        current_filename: Optional[str],
-        generation: int,
-        parent: Optional[QWidget] = None,
-    ) -> None:
-        super().__init__(parent)
-        self.config = config
-        self.current_filename = current_filename
-        self.generation = generation
-
-    def run(self) -> None:
-        try:
-            loader = RecordDataLoader(self.config)
-            records_by_date, _, _ = loader.load_records()
-            flat_records = []
-            for records in records_by_date.values():
-                flat_records.extend(records)
-            # 左から右にかけて時間順に降順（最新→過去）で並べる
-            flat_records.sort(key=lambda r: float(r.get("timestamp") or 0), reverse=True)
-            filtered = [r for r in flat_records if r.get("filename") != self.current_filename]
-        except Exception as e:
-            print(f"[VideoTopSwitcher] Background record load failed: {e}")
-            filtered = []
-        self.loaded.emit(self.generation, filtered)
-
-
-class SwitcherItemCard(QWidget):
-    clicked = pyqtSignal(str)
-
-    def __init__(self, record: Dict[str, Any], parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
-        self.filename = record.get("filename", "")
-        self.thumb_path = record.get("thumb_path", "")
-        self.display_name = record.get("display_name", "")
-        self.result = record.get("result", "unknown")
-        
-        self.setFixedSize(140, 100)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(2)
-        
-        self.thumb_label = QLabel()
-        self.thumb_label.setObjectName("thumbLabel")
-        self.thumb_label.setFixedSize(132, 74)
-        self.thumb_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.thumb_label.setScaledContents(True)
-
-        self._thumb_retries = 0
-        if not self._load_thumbnail():
-            self.thumb_label.setText("No Image")
-            self.thumb_label.setStyleSheet("background-color: #111111; color: #888888; font-size: 10px; border-radius: 4px;")
-            if self.thumb_path:
-                self.thumb_timer = QTimer(self)
-                self.thumb_timer.timeout.connect(self._check_thumbnail)
-                self.thumb_timer.start(800)
-        
-        self.title_label = QLabel()
-        self.title_label.setStyleSheet("color: #FFFFFF; font-size: 11px; font-weight: bold; background: transparent;")
-        self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        
-        fm = QFontMetrics(self.title_label.font())
-        elided = fm.elidedText(self.display_name, Qt.TextElideMode.ElideMiddle, 132)
-        self.title_label.setText(elided)
-        self.title_label.setToolTip(self.display_name)
-        
-        layout.addWidget(self.thumb_label, alignment=Qt.AlignmentFlag.AlignHCenter)
-        layout.addWidget(self.title_label)
-        
-        border_color = "#4CAF50" if self.result == "win" else ("#FF4655" if self.result == "loss" else "#757575")
-        self.setStyleSheet(f"""
-            SwitcherItemCard {{
-                background-color: rgba(20, 30, 42, 0.92);
-                border: 2px solid {border_color};
-                border-radius: 6px;
-            }}
-            SwitcherItemCard:hover {{
-                background-color: rgba(40, 60, 85, 0.98);
-                border: 2px solid #FFFFFF;
-            }}
-            QLabel#thumbLabel {{
-                background-color: transparent;
-                border-radius: 4px;
-            }}
-        """)
-
-    def _load_thumbnail(self) -> bool:
-        if not self.thumb_path or not os.path.exists(self.thumb_path):
-            return False
-
-        cache_key = f"switcher_thumb_{self.thumb_path}"
-        cached = QPixmapCache.find(cache_key)
-        if cached is not None and not cached.isNull():
-            self.thumb_label.setText("")
-            self.thumb_label.setStyleSheet("background-color: transparent; border-radius: 4px;")
-            self.thumb_label.setPixmap(cached)
-            return True
-
-        pixmap = QPixmap(self.thumb_path)
-        if not pixmap.isNull():
-            scaled = pixmap.scaled(
-                132, 74,
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation
-            )
-            if scaled.width() > 132 or scaled.height() > 74:
-                x = max(0, (scaled.width() - 132) // 2)
-                y = max(0, (scaled.height() - 74) // 2)
-                scaled = scaled.copy(x, y, 132, 74)
-
-            QPixmapCache.insert(cache_key, scaled)
-            self.thumb_label.setText("")
-            self.thumb_label.setStyleSheet("background-color: transparent; border-radius: 4px;")
-            self.thumb_label.setPixmap(scaled)
-            return True
-        return False
-
-    def _check_thumbnail(self) -> None:
-        self._thumb_retries += 1
-        if self._load_thumbnail():
-            if hasattr(self, 'thumb_timer') and self.thumb_timer.isActive():
-                self.thumb_timer.stop()
-        elif self._thumb_retries >= 15:
-            if hasattr(self, 'thumb_timer') and self.thumb_timer.isActive():
-                self.thumb_timer.stop()
-
-    def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            filename = self.filename
-            event.accept()
-            # イベント処理中のウィジェット自己破壊によるAccess Violationを防止
-            QTimer.singleShot(0, lambda: self.clicked.emit(filename))
-            return
-        super().mousePressEvent(event)
 
 
 class VideoTopSwitcher(QWidget):
@@ -187,8 +46,8 @@ class VideoTopSwitcher(QWidget):
 
     BAR_HEIGHT = 145
     TRIGGER_ZONE_Y = 65
-    CARD_WIDTH = 140
-    CARD_HEIGHT = 100
+    CARD_WIDTH = DEFAULT_CARD_WIDTH
+    CARD_HEIGHT = DEFAULT_CARD_HEIGHT
     CARD_GAP = 8
     VISIBLE_CARD_COUNT = 5
     SCROLL_AREA_WIDTH = (CARD_WIDTH * VISIBLE_CARD_COUNT) + (CARD_GAP * (VISIBLE_CARD_COUNT - 1))
@@ -203,113 +62,25 @@ class VideoTopSwitcher(QWidget):
         self._load_generation: int = 0
         self._active_workers: List[_SwitcherRecordsWorker] = []
 
+        self._pending_emit_filename: Optional[str] = None
         self.setFixedHeight(self.BAR_HEIGHT)
         self.setMouseTracking(True)
-        self.setStyleSheet("""
-            VideoTopSwitcher {
-                background-color: rgba(15, 25, 35, 0.96);
-                border-bottom-left-radius: 8px;
-                border-bottom-right-radius: 8px;
-                border: 1px solid #FF4655;
-                border-top: none;
-            }
-        """)
 
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(10, 6, 10, 0)
-        main_layout.setSpacing(2)
+        ui = build_video_top_switcher_ui(
+            self,
+            card_height=self.CARD_HEIGHT,
+            card_gap=self.CARD_GAP,
+            scroll_area_width=self.SCROLL_AREA_WIDTH,
+        )
+        self.btn_left = ui.btn_left
+        self.scroll_area = ui.scroll_area
+        self.btn_right = ui.btn_right
+        self.cards_container = ui.cards_container
+        self.cards_layout = ui.cards_layout
+        self.handle_bar = ui.handle_bar
 
-        carousel_container = QWidget()
-        carousel_container.setStyleSheet("background: transparent;")
-        carousel_layout = QHBoxLayout(carousel_container)
-        carousel_layout.setContentsMargins(0, 0, 0, 0)
-        carousel_layout.setSpacing(8)
-        carousel_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        self.btn_left = QPushButton()
-        self.btn_left.setFixedSize(32, self.CARD_HEIGHT)
-        self.btn_left.setIcon(_create_svg_icon(CHEVRON_LEFT_SVG, 20))
-        self.btn_left.setIconSize(QSize(20, 20))
-        self.btn_left.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_left.setToolTip("前の動画へスライド")
         self.btn_left.clicked.connect(self._slide_left)
-
-        self.scroll_area = QScrollArea()
-        self.scroll_area.setFixedSize(self.SCROLL_AREA_WIDTH, 106)
-        self.scroll_area.setWidgetResizable(True)
-        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll_area.setStyleSheet("QScrollArea { background: transparent; border: none; }")
-
-        self.btn_right = QPushButton()
-        self.btn_right.setFixedSize(32, self.CARD_HEIGHT)
-        self.btn_right.setIcon(_create_svg_icon(CHEVRON_RIGHT_SVG, 20))
-        self.btn_right.setIconSize(QSize(20, 20))
-        self.btn_right.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_right.setToolTip("次の動画へスライド")
         self.btn_right.clicked.connect(self._slide_right)
-
-        btn_style = """
-            QPushButton {
-                background-color: rgba(20, 30, 42, 0.9);
-                border: 1px solid rgba(255, 70, 85, 0.6);
-                border-radius: 6px;
-            }
-            QPushButton:hover:!disabled {
-                background-color: #FF4655;
-                border: 1px solid #FFFFFF;
-            }
-            QPushButton:pressed:!disabled {
-                background-color: #CC3744;
-            }
-            QPushButton:disabled {
-                background-color: rgba(20, 30, 42, 0.35);
-                border: 1px solid rgba(80, 80, 80, 0.25);
-            }
-        """
-        self.btn_left.setStyleSheet(btn_style)
-        self.btn_right.setStyleSheet(btn_style)
-
-        carousel_layout.addStretch()
-        carousel_layout.addWidget(self.btn_left)
-        carousel_layout.addWidget(self.scroll_area)
-        carousel_layout.addWidget(self.btn_right)
-        carousel_layout.addStretch()
-
-        self.cards_container = QWidget()
-        self.cards_container.setStyleSheet("background: transparent;")
-        self.cards_layout = QHBoxLayout(self.cards_container)
-        self.cards_layout.setContentsMargins(0, 0, 0, 0)
-        self.cards_layout.setSpacing(self.CARD_GAP)
-        self.scroll_area.setWidget(self.cards_container)
-
-        self.empty_label = QLabel("他の録画が見つかりません")
-        self.empty_label.setStyleSheet("color: #888888; font-size: 12px; background: transparent;")
-        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_label.hide()
-        self.cards_layout.addWidget(self.empty_label)
-        self.cards_layout.addStretch()
-
-        self.handle_bar = QLabel("▼ ほかの録画 (クリックで切替) ▼")
-        self.handle_bar.setFixedHeight(24)
-        self.handle_bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.handle_bar.setStyleSheet("""
-            QLabel {
-                color: #FFFFFF;
-                font-size: 11px;
-                font-weight: bold;
-                background-color: rgba(255, 70, 85, 0.85);
-                border-top-left-radius: 6px;
-                border-top-right-radius: 6px;
-            }
-            QLabel:hover {
-                background-color: #FF4655;
-            }
-        """)
-        self.handle_bar.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        main_layout.addWidget(carousel_container)
-        main_layout.addWidget(self.handle_bar)
 
         self._offset = 0
         self.anim = QPropertyAnimation(self, b"offset", self)
@@ -330,6 +101,11 @@ class VideoTopSwitcher(QWidget):
         self.hide_timer.setSingleShot(True)
         self.hide_timer.setInterval(300)
         self.hide_timer.timeout.connect(self._check_and_hide)
+
+        self._emit_timer = QTimer(self)
+        self._emit_timer.setSingleShot(True)
+        self._emit_timer.setInterval(30)
+        self._emit_timer.timeout.connect(self._emit_pending_record)
 
         # 動画ウィジェットのマウスイベント遮断対策として定期座標監視
         self.poll_timer = QTimer(self)
@@ -476,8 +252,9 @@ class VideoTopSwitcher(QWidget):
             item = self.cards_layout.takeAt(0)
             widget = item.widget()
             if widget:
-                if hasattr(widget, "thumb_timer") and widget.thumb_timer.isActive():
-                    widget.thumb_timer.stop()
+                thumb_timer = getattr(widget, "thumb_timer", None)
+                if thumb_timer is not None and thumb_timer.isActive():
+                    thumb_timer.stop()
                 widget.hide()
                 widget.setParent(None)
                 widget.deleteLater()
@@ -488,6 +265,8 @@ class VideoTopSwitcher(QWidget):
 
     def deactivate(self) -> None:
         self._load_generation += 1
+        self._pending_emit_filename = None
+        self._emit_timer.stop()
         self.poll_timer.stop()
         self.hide_timer.stop()
         self.anim.stop()
@@ -543,7 +322,14 @@ class VideoTopSwitcher(QWidget):
             self.cards_container.setUpdatesEnabled(True)
         QTimer.singleShot(0, self._update_arrow_buttons)
 
+    def _emit_pending_record(self) -> None:
+        filename = self._pending_emit_filename
+        self._pending_emit_filename = None
+        if filename is not None:
+            self.recordSelected.emit(filename)
+
     def _on_card_clicked(self, filename: str) -> None:
         self.set_state(SwitcherState.HIDDEN, immediate=True)
-        # スイッチャー格納アニメーションとイベントループが安定した後に発火
-        QTimer.singleShot(30, lambda: self.recordSelected.emit(filename))
+        # 画面遷移・非表示時にdeactivate()でキャンセルできるよう所有タイマーで遅延発火
+        self._pending_emit_filename = filename
+        self._emit_timer.start()
