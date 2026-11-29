@@ -1,13 +1,11 @@
-"""Module: @role: C++ネイティブ録音モジュール(native_recorder.dll)の自動ビルド・ロード・診断ログ収集・Remuxを担うモジュール"""
+"""Module: @role: C++ネイティブ録音モジュール(native_recorder.dll)の自動ビルド・ロード・バックエンド切替・診断ログ収集を担うモジュール"""
 import ctypes
 from datetime import datetime
 import logging
 import os
-import re
 import subprocess
 import sys
 import threading
-import time
 from typing import Any, Optional
 from core.config import get_app_base_dir, is_compiled_binary
 from recorder.audio_processor_wrapper import (
@@ -15,7 +13,20 @@ from recorder.audio_processor_wrapper import (
     find_or_download_deepfilter_model,
     is_audio_processor_dll_loaded,
 )
+from recorder.ffmpeg_remuxer import remux_mkv_segments_to_mp4, remux_mkv_to_mp4
 from recorder.python_recorder import get_python_recorder_backend
+
+__all__ = [
+    "RecorderConfig",
+    "collect_and_save_diagnostic",
+    "get_recorder_backend_info",
+    "load_native_recorder_dll",
+    "load_recorder_backend",
+    "remux_mkv_segments_to_mp4",
+    "remux_mkv_to_mp4",
+    "resolve_deepfilter_model_path",
+    "try_rebuild_native_recorder",
+]
 
 _REBUILD_LOCK = threading.Lock()
 _BACKEND_STATE_LOCK = threading.RLock()
